@@ -1,0 +1,600 @@
+<script type="text/javascript">
+        var gk_isXlsx = false;
+        var gk_xlsxFileLookup = {};
+        var gk_fileData = {};
+        function filledCell(cell) {
+          return cell !== '' && cell != null;
+        }
+        function loadFileData(filename) {
+        if (gk_isXlsx && gk_xlsxFileLookup[filename]) {
+            try {
+                var workbook = XLSX.read(gk_fileData[filename], { type: 'base64' });
+                var firstSheetName = workbook.SheetNames[0];
+                var worksheet = workbook.Sheets[firstSheetName];
+
+                // Convert sheet to JSON to filter blank rows
+                var jsonData = XLSX.utils.sheet_to_json(worksheet, { header: 1, blankrows: false, defval: '' });
+                // Filter out blank rows (rows where all cells are empty, null, or undefined)
+                var filteredData = jsonData.filter(row => row.some(filledCell));
+
+                // Heuristic to find the header row by ignoring rows with fewer filled cells than the next row
+                var headerRowIndex = filteredData.findIndex((row, index) =>
+                  row.filter(filledCell).length >= filteredData[index + 1]?.filter(filledCell).length
+                );
+                // Fallback
+                if (headerRowIndex === -1 || headerRowIndex > 25) {
+                  headerRowIndex = 0;
+                }
+
+                // Convert filtered JSON back to CSV
+                var csv = XLSX.utils.aoa_to_sheet(filteredData.slice(headerRowIndex)); // Create a new sheet from filtered array of arrays
+                csv = XLSX.utils.sheet_to_csv(csv, { header: 1 });
+                return csv;
+            } catch (e) {
+                console.error(e);
+                return "";
+            }
+        }
+        return gk_fileData[filename] || "";
+        }
+        </script><!doctype html>
+<html lang="fa">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1" />
+  <title>Enhanced GTA-like Prototype (HTML/Canvas)</title>
+  <style>
+    html, body { height: 100%; margin: 0; font-family: system-ui, -apple-system, "Segoe UI", Roboto, 'Helvetica Neue', Arial; }
+    #gamewrap { position: relative; height: 100vh; background: #111; display: flex; align-items: center; justify-content: center; }
+    canvas { background: linear-gradient(#7ec0ff, #5aa3e0); border-radius: 6px; box-shadow: 0 8px 30px rgba(0,0,0,.6); }
+    .hud { position: absolute; left: 0; right: 0; top: 0; bottom: 0; pointer-events: none; }
+    .joystick { position: absolute; left: 16px; bottom: 16px; width: 140px; height: 140px; border-radius: 50%; pointer-events: auto; touch-action: none; }
+    .joy-base { position: absolute; inset: 0; border-radius: 50%; background: rgba(0,0,0,0.25); display: flex; align-items: center; justify-content: center; }
+    .joy-knob { width: 54px; height: 54px; border-radius: 50%; background: rgba(255,255,255,0.9); transform: translate(0,0); will-change: transform; }
+    .actions { position: absolute; right: 16px; bottom: 16px; display: flex; flex-direction: column; gap: 12px; pointer-events: auto; }
+    .btn { width: 72px; height: 72px; border-radius: 12px; background: linear-gradient(#fff, #ddd); display: flex; align-items: center; justify-content: center; font-weight: 700; user-select: none; box-shadow: 0 6px 18px rgba(0,0,0,.35); }
+    .btn:active { transform: translateY(2px); }
+    .debug { position: absolute; left: 8px; top: 8px; color: #fff; font-size: 12px; background: rgba(0,0,0,0.35); padding: 6px; border-radius: 6px; }
+    .score { position: absolute; left: 8px; top: 40px; color: #fff; font-size: 14px; background: rgba(0,0,0,0.35); padding: 6px; border-radius: 6px; }
+    .mission { position: absolute; left: 8px; top: 70px; color: #fff; font-size: 14px; background: rgba(0,0,0,0.35); padding: 6px; border-radius: 6px; }
+    .dialog { position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%); color: #fff; background: rgba(0,0,0,0.8); padding: 12px; border-radius: 8px; font-size: 16px; text-align: center; pointer-events: auto; }
+    .minimap { position: absolute; right: 16px; bottom: 100px; width: 120px; height: 80px; background: rgba(0,0,0,0.5); border: 2px solid #fff; border-radius: 4px; }
+    .controls-desktop { position: absolute; right: 16px; top: 16px; color: #fff; background: rgba(0,0,0,0.35); padding: 8px; border-radius: 6px; font-size: 13px; }
+    @media (min-width: 900px) { canvas { width: 980px; height: 640px; } }
+    @media (max-width: 899px) { canvas { width: calc(100vw - 12px); height: calc((100vw - 12px) * 0.66); } }
+  </style>
+</head>
+<body>
+  <div id="gamewrap">
+    <canvas id="game"></canvas>
+    <div class="hud">
+      <div class="debug" id="debug">بارگذاری...</div>
+      <div class="score" id="score">امتیاز: 0</div>
+      <div class="mission" id="mission">مأموریت: پیدا کردن NPC ویژه</div>
+      <canvas id="minimap" class="minimap"></canvas>
+      <div class="controls-desktop">Keyboard: WSAD/Arrow keys=Move • Shift=Run • E=Enter/Exit • Space=Shoot</div>
+      <div class="joystick" id="joystick" aria-hidden="true">
+        <div class="joy-base"></div>
+        <div class="joy-knob" id="joyknob"></div>
+      </div>
+      <div class="actions">
+        <div class="btn" id="btnRun">🏃</div>
+        <div class="btn" id="btnAction">🚗</div>
+        <div class="btn" id="btnShoot">🔫</div>
+      </div>
+    </div>
+  </div>
+  <script>
+    const TARGET_FPS = 60;
+    const canvas = document.getElementById('game');
+    const ctx = canvas.getContext('2d');
+    const minimapCanvas = document.getElementById('minimap');
+    const minimapCtx = minimapCanvas.getContext('2d');
+    let W = 980, H = 640;
+
+    function resizeCanvas() {
+      const rect = canvas.getBoundingClientRect();
+      canvas.width = Math.round(rect.width * devicePixelRatio);
+      canvas.height = Math.round(rect.height * devicePixelRatio);
+      canvas.style.width = rect.width + 'px';
+      canvas.style.height = rect.height + 'px';
+      ctx.setTransform(devicePixelRatio, 0, 0, devicePixelRatio, 0, 0);
+      minimapCanvas.width = 120 * devicePixelRatio;
+      minimapCanvas.height = 80 * devicePixelRatio;
+      minimapCanvas.style.width = '120px';
+      minimapCanvas.style.height = '80px';
+      W = rect.width; H = rect.height;
+    }
+    window.addEventListener('resize', resizeCanvas);
+    resizeCanvas();
+
+    // --- Utilities ---
+    const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+    const rand = (min, max) => Math.random() * (max - min) + min;
+    const lerp = (a, b, t) => a + (b - a) * t;
+
+    // --- Audio ---
+    const audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+    function playSound(freq = 440, time = 0.06, type = 'sine', gain = 0.12) {
+      try {
+        const o = audioCtx.createOscillator();
+        const g = audioCtx.createGain();
+        o.type = type; o.frequency.value = freq;
+        g.gain.value = gain; o.connect(g); g.connect(audioCtx.destination);
+        o.start(); o.stop(audioCtx.currentTime + time);
+      } catch (e) {}
+    }
+    function playBackgroundMusic() {
+      const o = audioCtx.createOscillator();
+      const g = audioCtx.createGain();
+      o.type = 'triangle'; o.frequency.value = 110;
+      g.gain.value = 0.05; o.connect(g); g.connect(audioCtx.destination);
+      o.start();
+    }
+
+    // --- Input Handling ---
+    const input = { x: 0, y: 0, run: false, action: false, shoot: false };
+    const keys = {};
+    window.addEventListener('keydown', e => { keys[e.key.toLowerCase()] = true; if (e.key === ' ') e.preventDefault(); });
+    window.addEventListener('keyup', e => { keys[e.key.toLowerCase()] = false; });
+
+    const joyWrap = document.getElementById('joystick');
+    const joyKnob = document.getElementById('joyknob');
+    let joyActive = false, joyOrigin = { x: 0, y: 0 }, joyPos = { x: 0, y: 0 };
+    function joyToInput() {
+      input.x = clamp(joyPos.x / 56, -1, 1);
+      input.y = clamp(joyPos.y / 56, -1, 1);
+    }
+    function resetJoy() {
+      joyPos = { x: 0, y: 0 };
+      joyKnob.style.transform = 'translate(0px,0px)';
+      joyToInput();
+    }
+    joyWrap.addEventListener('pointerdown', e => {
+      joyActive = true;
+      joyOrigin = { x: e.clientX, y: e.clientY };
+      joyWrap.setPointerCapture(e.pointerId);
+    });
+    joyWrap.addEventListener('pointermove', e => {
+      if (!joyActive) return;
+      const dx = e.clientX - joyOrigin.x;
+      const dy = e.clientY - joyOrigin.y;
+      const max = 56;
+      joyPos = { x: clamp(dx, -max, max), y: clamp(dy, -max, max) };
+      joyKnob.style.transform = `translate(${joyPos.x}px, ${joyPos.y}px)`;
+      joyToInput();
+    });
+    joyWrap.addEventListener('pointerup', () => { joyActive = false; resetJoy(); });
+    joyWrap.addEventListener('pointercancel', () => { joyActive = false; resetJoy(); });
+
+    const btnRun = document.getElementById('btnRun');
+    const btnAction = document.getElementById('btnAction');
+    const btnShoot = document.getElementById('btnShoot');
+    btnRun.addEventListener('pointerdown', () => { input.run = true; });
+    btnRun.addEventListener('pointerup', () => { input.run = false; });
+    btnAction.addEventListener('pointerdown', () => { input.action = true; setTimeout(() => input.action = false, 120); });
+    btnShoot.addEventListener('pointerdown', () => { input.shoot = true; setTimeout(() => input.shoot = false, 120); });
+
+    // --- Particle System ---
+    class Particle {
+      constructor(x, y, vx, vy, life, color) {
+        this.x = x; this.y = y; this.vx = vx; this.vy = vy; this.life = life; this.color = color;
+      }
+      update(dt) {
+        this.x += this.vx * dt; this.y += this.vy * dt; this.life -= dt;
+      }
+      draw(ctx) {
+        ctx.fillStyle = this.color;
+        ctx.beginPath();
+        ctx.arc(this.x, this.y, 2, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+    const particles = [];
+
+    function spawnParticles(x, y, count, color) {
+      for (let i = 0; i < count; i++) {
+        const angle = rand(0, Math.PI * 2);
+        const speed = rand(20, 60);
+        particles.push(new Particle(x, y, Math.cos(angle) * speed, Math.sin(angle) * speed, rand(0.2, 0.5), color));
+      }
+    }
+
+    // --- Entities ---
+    class Entity {
+      constructor(x, y, w, h) { this.x = x; this.y = y; this.w = w; this.h = h; }
+      get left() { return this.x - this.w / 2; } get right() { return this.x + this.w / 2; }
+      get top() { return this.y - this.h / 2; } get bottom() { return this.y + this.h / 2; }
+      intersects(other) { return !(this.right < other.left || this.left > other.right || this.bottom < other.top || this.top > other.bottom); }
+    }
+
+    class Collectible extends Entity {
+      constructor(x, y) { super(x, y, 12, 12); this.color = '#ffd700'; }
+      draw(ctx) {
+        ctx.save(); ctx.translate(this.x, this.y);
+        ctx.fillStyle = this.color; ctx.beginPath(); ctx.arc(0, 0, 6, 0, Math.PI * 2); ctx.fill();
+        ctx.restore();
+      }
+    }
+
+    class Bullet extends Entity {
+      constructor(x, y, angle) {
+        super(x, y, 4, 4); this.vx = Math.cos(angle) * 400; this.vy = Math.sin(angle) * 400; this.life = 1;
+      }
+      update(dt) {
+        this.x += this.vx * dt; this.y += this.vy * dt; this.life -= dt;
+      }
+      draw(ctx) {
+        ctx.save(); ctx.translate(this.x, this.y);
+        ctx.fillStyle = '#ff0000'; ctx.beginPath(); ctx.arc(0, 0, 2, 0, Math.PI * 2); ctx.fill();
+        ctx.restore();
+      }
+    }
+
+    class Player extends Entity {
+      constructor(x, y) {
+        super(x, y, 28, 36); this.color = '#ffde59'; this.vx = 0; this.vy = 0; this.speed = 110; this.runMultiplier = 1.8;
+        this.inVehicle = null; this.animTimer = 0; this.facing = 0; this.score = 0; this.wantedLevel = 0;
+      }
+      update(dt, controls) {
+        if (this.inVehicle) return;
+        const inputMag = Math.hypot(controls.x, controls.y);
+        if (inputMag > 0.12) {
+          const nx = controls.x / inputMag; const ny = controls.y / inputMag;
+          const sp = this.speed * (controls.run ? this.runMultiplier : 1);
+          this.vx = lerp(this.vx, nx * sp, 0.2); this.vy = lerp(this.vy, ny * sp, 0.2);
+          this.facing = Math.atan2(this.vy, this.vx);
+          this.animTimer += dt * 10;
+        } else {
+          this.vx *= 0.7; this.vy *= 0.7; this.animTimer = 0;
+        }
+        this.x += this.vx * dt; this.y += this.vy * dt;
+        this.x = clamp(this.x, 20, world.width - 20); this.y = clamp(this.y, 20, world.height - 20);
+      }
+      draw(ctx) {
+        ctx.save(); ctx.translate(this.x, this.y);
+        ctx.fillStyle = `rgba(0,0,0,${0.18 * (1 - timeOfDay)})`; ctx.beginPath(); ctx.ellipse(0, this.h * 0.25, this.w * 0.7, this.h * 0.35, 0, 0, Math.PI * 2); ctx.fill();
+        const bob = Math.sin(this.animTimer) * 2;
+        ctx.translate(0, bob);
+        ctx.fillStyle = this.color; ctx.fillRect(-this.w / 2, -this.h / 2, this.w, this.h);
+        ctx.fillStyle = '#222'; ctx.beginPath(); ctx.ellipse(0, -this.h * 0.35, 8, 8, 0, 0, Math.PI * 2); ctx.fill();
+        ctx.restore();
+      }
+    }
+
+    class Vehicle extends Entity {
+      constructor(x, y, w = 48, h = 28, color = '#c63', type = 'car') {
+        super(x, y, w, h); this.color = color; this.vx = 0; this.vy = 0; this.speed = type === 'bike' ? 130 : 90;
+        this.target = null; this.occupied = false; this.angle = 0; this.type = type; this.wheelAngle = 0;
+      }
+      update(dt) {
+        this.wheelAngle += dt * 10;
+        if (this.occupied && this.driver) {
+          const c = this.driverInput || { x: 0, y: 0, run: false };
+          const mag = Math.hypot(c.x, c.y);
+          if (mag > 0.12) {
+            const nx = c.x / mag; const ny = c.y / mag;
+            const sp = this.speed * (c.run ? 1.6 : 1);
+            this.vx = lerp(this.vx, nx * sp, 0.15); this.vy = lerp(this.vy, ny * sp, 0.15);
+            this.angle = lerp(this.angle, Math.atan2(this.vy, this.vx), 0.2);
+          } else {
+            this.vx *= 0.92; this.vy *= 0.92;
+          }
+          this.x += this.vx * dt; this.y += this.vy * dt;
+          playSound(200, 0.05, 'sawtooth', 0.03);
+        } else {
+          if (!this.target || Math.hypot(this.target.x - this.x, this.target.y - this.y) < 18) {
+            this.target = { x: rand(80, world.width - 80), y: rand(80, world.height - 80) };
+          }
+          const dx = this.target.x - this.x, dy = this.target.y - this.y;
+          const d = Math.hypot(dx, dy);
+          if (d > 1) {
+            this.vx = dx / d * this.speed; this.vy = dy / d * this.speed;
+            this.angle = Math.atan2(this.vy, this.vx);
+          }
+          this.x += this.vx * dt; this.y += this.vy * dt;
+        }
+        this.x = clamp(this.x, 20, world.width - 20); this.y = clamp(this.y, 20, world.height - 20);
+      }
+      draw(ctx) {
+        ctx.save(); ctx.translate(this.x, this.y); ctx.rotate(this.angle);
+        ctx.fillStyle = `rgba(0,0,0,${0.22 * (1 - timeOfDay)})`;
+        ctx.beginPath(); ctx.ellipse(0, this.h * 0.3, this.w * 0.8, this.h * 0.5, 0, 0, Math.PI * 2); ctx.fill();
+        ctx.fillStyle = this.color; ctx.fillRect(-this.w / 2, -this.h / 2, this.w, this.h);
+        if (this.type === 'car') {
+          ctx.fillStyle = '#fff'; ctx.fillRect(this.w * 0.28, -this.h * 0.22, 6, 6); ctx.fillRect(this.w * 0.28, this.h * 0.22, 6, 6);
+          ctx.fillStyle = '#000'; ctx.save(); ctx.translate(this.w * 0.3, this.h * 0.3); ctx.rotate(this.wheelAngle);
+          ctx.fillRect(-4, -4, 8, 8); ctx.restore();
+          ctx.save(); ctx.translate(this.w * 0.3, -this.h * 0.3); ctx.rotate(this.wheelAngle);
+          ctx.fillRect(-4, -4, 8, 8); ctx.restore();
+        } else {
+          ctx.fillStyle = '#000'; ctx.beginPath(); ctx.arc(0, this.h * 0.3, 6, 0, Math.PI * 2); ctx.fill();
+          ctx.beginPath(); ctx.arc(0, -this.h * 0.3, 6, 0, Math.PI * 2); ctx.fill();
+        }
+        ctx.restore();
+      }
+    }
+
+    class NPC extends Entity {
+      constructor(x, y, type = 'neutral') {
+        super(x, y, 28, 36); this.color = type === 'special' ? '#00ff00' : type === 'enemy' ? '#ff3333' : '#a3a3a3';
+        this.vx = 0; this.vy = 0; this.target = null; this.type = type; this.health = 100;
+      }
+      update(dt, player) {
+        if (this.type === 'enemy' && Math.hypot(this.x - player.x, this.y - player.y) < 200) {
+          this.target = { x: player.x, y: player.y };
+        } else if (!this.target || Math.hypot(this.target.x - this.x, this.target.y - this.y) < 6) {
+          this.target = { x: rand(40, world.width - 40), y: rand(40, world.height - 40) };
+        }
+        const dx = this.target.x - this.x, dy = this.target.y - this.y;
+        const d = Math.hypot(dx, dy);
+        if (d > 1) { this.vx = dx / d * 50; this.vy = dy / d * 50; }
+        this.x += this.vx * dt; this.y += this.vy * dt;
+      }
+      draw(ctx) {
+        ctx.save(); ctx.translate(this.x, this.y); ctx.fillStyle = this.color; ctx.fillRect(-this.w / 2, -this.h / 2, this.w, this.h); ctx.restore();
+      }
+    }
+
+    class Police extends Entity {
+      constructor(x, y) {
+        super(x, y, 48, 28); this.color = '#0000ff'; this.vx = 0; this.vy = 0; this.speed = 120; this.target = null; this.angle = 0;
+      }
+      update(dt, player) {
+        if (player.wantedLevel > 0 && Math.hypot(this.x - player.x, this.y - player.y) < 300) {
+          this.target = { x: player.x, y: player.y };
+          const dx = this.target.x - this.x, dy = this.target.y - this.y;
+          const d = Math.hypot(dx, dy);
+          if (d > 1) {
+            this.vx = dx / d * this.speed; this.vy = dy / d * this.speed;
+            this.angle = Math.atan2(this.vy, this.vx);
+          }
+          this.x += this.vx * dt; this.y += this.vy * dt;
+        }
+      }
+      draw(ctx) {
+        ctx.save(); ctx.translate(this.x, this.y); ctx.rotate(this.angle);
+        ctx.fillStyle = `rgba(0,0,0,${0.22 * (1 - timeOfDay)})`;
+        ctx.beginPath(); ctx.ellipse(0, this.h * 0.3, this.w * 0.8, this.h * 0.5, 0, 0, Math.PI * 2); ctx.fill();
+        ctx.fillStyle = this.color; ctx.fillRect(-this.w / 2, -this.h / 2, this.w, this.h);
+        ctx.fillStyle = '#ff0000'; ctx.fillRect(this.w * 0.28, -this.h * 0.22, 6, 6); ctx.fillRect(this.w * 0.28, this.h * 0.22, 6, 6);
+        ctx.restore();
+      }
+    }
+
+    // --- World Map ---
+    const world = { width: 4000, height: 3000, tiles: [] };
+    function drawMap(ctx) {
+      ctx.fillStyle = timeOfDay < 0.5 ? '#3a5b34' : '#2a4b2a'; ctx.fillRect(0, 0, world.width, world.height);
+      ctx.fillStyle = '#666';
+      for (let x = 80; x < world.width; x += 220) { ctx.fillRect(x, 0, 80, world.height); }
+      for (let y = 100; y < world.height; y += 240) { ctx.fillRect(0, y, world.width, 80); }
+      ctx.fillStyle = '#00f'; ctx.fillRect(500, 500, 300, 100); // River
+      ctx.fillStyle = '#228b22'; ctx.fillRect(1000, 1000, 400, 400); // Park
+      ctx.strokeStyle = 'rgba(255,230,100,0.6)'; ctx.lineWidth = 2;
+      for (let x = 80; x < world.width; x += 220) { ctx.beginPath(); ctx.setLineDash([14, 10]); ctx.moveTo(x + 40, 0); ctx.lineTo(x + 40, world.height); ctx.stroke(); }
+      for (let y = 100; y < world.height; y += 240) { ctx.beginPath(); ctx.setLineDash([14, 10]); ctx.moveTo(0, y + 40); ctx.lineTo(world.width, y + 40); ctx.stroke(); }
+      ctx.setLineDash([]);
+      ctx.fillStyle = '#8e8e8e';
+      for (let i = 0; i < 120; i++) {
+        const bx = Math.floor(i * 37 % (world.width - 220)) + 40;
+        const by = Math.floor(i * 53 % (world.height - 200)) + 40;
+        if (!(bx > 900 && bx < 1400 && by > 900 && by < 1400) && !(bx > 450 && bx < 850 && by > 450 && by < 650)) {
+          ctx.fillRect(bx, by, rand(40, 160), rand(40, 160));
+        }
+      }
+    }
+
+    // --- Game State ---
+    const player = new Player(240, 200);
+    const cars = Array.from({ length: 12 }, () => new Vehicle(rand(120, world.width - 120), rand(120, world.height - 120), 46, 28, `hsl(${rand(0, 360)}, 70%, 55%)`, 'car'));
+    cars.push(new Vehicle(rand(120, world.width - 120), rand(120, world.height - 120), 24, 16, '#33ccff', 'bike'));
+    const npcs = Array.from({ length: 18 }, () => new NPC(rand(60, world.width - 60), rand(60, world.height - 60), rand(0, 1) < 0.1 ? 'special' : rand(0, 1) < 0.3 ? 'enemy' : 'neutral'));
+    const collectibles = Array.from({ length: 20 }, () => new Collectible(rand(60, world.width - 60), rand(60, world.height - 60)));
+    const bullets = [];
+    const police = [];
+    let mission = { type: 'find_npc', target: npcs.find(n => n.type === 'special'), completed: false };
+    let timeOfDay = 0;
+    let dialog = null;
+
+    // --- Save/Load ---
+    function saveGame() {
+      localStorage.setItem('gta_save', JSON.stringify({ player: { x: player.x, y: player.y, score: player.score }, mission }));
+    }
+    function loadGame() {
+      const data = JSON.parse(localStorage.getItem('gta_save') || '{}');
+      if (data.player) {
+        player.x = data.player.x; player.y = data.player.y; player.score = data.player.score;
+        mission = data.mission || mission;
+      }
+    }
+    loadGame();
+
+    // --- Camera ---
+    const camera = { x: 0, y: 0, zoom: 1 };
+    window.addEventListener('wheel', e => { camera.zoom = clamp(camera.zoom + (e.deltaY > 0 ? -0.1 : 0.1), 0.5, 2); });
+    function updateCamera() {
+      camera.x = lerp(camera.x, player.x, 0.14);
+      camera.y = lerp(camera.y, player.y, 0.14);
+      camera.x = clamp(camera.x, W / (2 * camera.zoom), world.width - W / (2 * camera.zoom));
+      camera.y = clamp(camera.y, H / (2 * camera.zoom), world.height - H / (2 * camera.zoom));
+    }
+
+    // --- Collisions ---
+    function resolveCollisions() {
+      if (player.intersects({ left: 500, right: 800, top: 500, bottom: 600 })) {
+        player.vx *= 0.5; player.vy *= 0.5; // Slow down in river
+      }
+      for (const car of cars) {
+        if (player.inVehicle === car) continue;
+        if (player.intersects(car)) {
+          const dx = player.x - car.x; const dy = player.y - car.y; const d = Math.max(0.001, Math.hypot(dx, dy));
+          player.x += (dx / d) * 10; player.y += (dy / d) * 10;
+          spawnParticles(player.x, player.y, 5, '#ffde59');
+          player.wantedLevel = Math.min(player.wantedLevel + 0.1, 3);
+          playSound(220, 0.05, 'square', 0.08);
+        }
+      }
+      for (let i = 0; i < cars.length; i++) {
+        for (let j = i + 1; j < cars.length; j++) {
+          const a = cars[i], b = cars[j];
+          if (a.intersects(b)) {
+            const dx = a.x - b.x; const dy = a.y - b.y; const d = Math.max(0.0001, Math.hypot(dx, dy));
+            a.x += (dx / d) * 8; a.y += (dy / d) * 8; b.x -= (dx / d) * 8; b.y -= (dy / d) * 8;
+            spawnParticles(a.x, a.y, 3, a.color);
+            playSound(160, 0.04, 'sawtooth', 0.06);
+          }
+        }
+      }
+      for (const c of collectibles) {
+        if (player.intersects(c)) {
+          player.score += 10;
+          collectibles.splice(collectibles.indexOf(c), 1);
+          playSound(880, 0.1, 'triangle', 0.1);
+        }
+      }
+      for (const b of bullets) {
+        for (const n of npcs) {
+          if (n.health <= 0) continue;
+          if (b.intersects(n)) {
+            n.health -= 20;
+            bullets.splice(bullets.indexOf(b), 1);
+            spawnParticles(n.x, n.y, 5, '#ff0000');
+            playSound(300, 0.05, 'square', 0.08);
+            if (n.health <= 0 && n.type !== 'special') npcs.splice(npcs.indexOf(n), 1);
+            player.wantedLevel = Math.min(player.wantedLevel + 0.2, 3);
+            break;
+          }
+        }
+        for (const car of cars) {
+          if (b.intersects(car)) {
+            bullets.splice(bullets.indexOf(b), 1);
+            spawnParticles(car.x, car.y, 5, '#ff0000');
+            playSound(200, 0.05, 'sawtooth', 0.08);
+            player.wantedLevel = Math.min(player.wantedLevel + 0.2, 3);
+            break;
+          }
+        }
+      }
+      for (const p of police) {
+        if (player.intersects(p)) {
+          player.wantedLevel = Math.max(player.wantedLevel - 0.5, 0);
+          police.splice(police.indexOf(p), 1);
+          spawnParticles(player.x, player.y, 10, '#0000ff');
+          playSound(500, 0.1, 'sine', 0.1);
+        }
+      }
+    }
+
+    // --- Enter/Exit Vehicle ---
+    function tryEnterExit() {
+      if (player.inVehicle) {
+        const car = player.inVehicle;
+        player.x = car.x + Math.cos(car.angle) * (car.w + player.w);
+        player.y = car.y + Math.sin(car.angle) * (car.h + player.h);
+        car.occupied = false; car.driver = null; player.inVehicle = null;
+        playSound(800, 0.06, 'sine', 0.08);
+        return;
+      }
+      for (const car of cars) {
+        const d = Math.hypot(car.x - player.x, car.y - player.y);
+        if (d < 48) {
+          car.occupied = true; car.driver = player; player.inVehicle = car;
+          playSound(1200, 0.06, 'triangle', 0.12);
+          return;
+        }
+      }
+    }
+
+    // --- Dialog System ---
+    function showDialog(text, duration) {
+      dialog = { text, life: duration };
+      const div = document.createElement('div');
+      div.className = 'dialog';
+      div.textContent = text;
+      document.getElementById('gamewrap').appendChild(div);
+      setTimeout(() => div.remove(), duration * 1000);
+    }
+
+    // --- Game Loop ---
+    let last = performance.now();
+    function loop(now) {
+      const dt = clamp((now - last) / 1000, 0, 0.05); last = now;
+      timeOfDay = (Math.sin(performance.now() / 10000) + 1) / 2;
+      const k = { x: 0, y: 0, run: false, shoot: false };
+      if (keys['arrowup'] || keys['w']) k.y = -1; if (keys['arrowdown'] || keys['s']) k.y = 1;
+      if (keys['arrowleft'] || keys['a']) k.x = -1; if (keys['arrowright'] || keys['d']) k.x = 1;
+      k.run = keys['shift']; k.shoot = keys[' '];
+      const finalInput = { x: input.x || k.x, y: input.y || k.y, run: input.run || k.run, shoot: input.shoot || k.shoot };
+      if (finalInput.shoot && !player.inVehicle) {
+        bullets.push(new Bullet(player.x + Math.cos(player.facing) * 20, player.y + Math.sin(player.facing) * 20, player.facing));
+        playSound(600, 0.03, 'square', 0.1);
+      }
+      if (player.inVehicle) { player.inVehicle.driverInput = finalInput; }
+      player.update(dt, finalInput);
+      for (const car of cars) car.update(dt);
+      for (const n of npcs) n.update(dt, player);
+      for (const b of bullets) b.update(dt);
+      for (const p of police) p.update(dt, player);
+      particles.forEach(p => p.update(dt));
+      particles.length = particles.filter(p => p.life > 0).length;
+      bullets.length = bullets.filter(b => b.life > 0).length;
+      if (player.wantedLevel > 1 && police.length < 2 && Math.random() < 0.01) {
+        police.push(new Police(rand(60, world.width - 60), rand(60, world.height - 60)));
+      }
+      if (mission.type === 'find_npc' && !mission.completed && Math.hypot(player.x - mission.target.x, player.y - mission.target.y) < 50) {
+        mission.completed = true;
+        player.score += 50;
+        showDialog('مأموریت کامل شد! NPC ویژه پیدا شد.', 3);
+        playSound(1000, 0.2, 'triangle', 0.15);
+      }
+      resolveCollisions();
+      if (input.action || keys['e']) { tryEnterExit(); input.action = false; keys['e'] = false; }
+      if (Math.random() < 0.01) saveGame();
+      updateCamera();
+      render();
+      document.getElementById('debug').textContent = `FPS: ${Math.round(1 / dt)} • Entities: ${cars.length + npcs.length + police.length + bullets.length + 1} • InVehicle: ${player.inVehicle ? player.inVehicle.type : 'no'}`;
+      document.getElementById('score').textContent = `امتیاز: ${player.score} • Wanted: ${Math.round(player.wantedLevel)}`;
+      document.getElementById('mission').textContent = mission.completed ? 'مأموریت: کامل شد!' : `مأموریت: پیدا کردن NPC ویژه (${Math.round(Math.hypot(player.x - mission.target.x, player.y - mission.target.y))}m)`;
+      requestAnimationFrame(loop);
+    }
+
+    // --- Render ---
+    function worldToScreen(x, y) { return { x: (x - (camera.x - W / (2 * camera.zoom))) * camera.zoom, y: (y - (camera.y - H / (2 * camera.zoom))) * camera.zoom }; }
+    function render() {
+      ctx.clearRect(0, 0, W, H);
+      ctx.save(); ctx.translate(W / 2, H / 2); ctx.scale(camera.zoom, camera.zoom); ctx.translate(-camera.x, -camera.y);
+      drawMap(ctx);
+      for (const c of collectibles) c.draw(ctx);
+      for (const n of npcs) n.draw(ctx);
+      for (const car of cars) car.draw(ctx);
+      for (const p of police) p.draw(ctx);
+      for (const b of bullets) b.draw(ctx);
+      particles.forEach(p => p.draw(ctx));
+      if (player.inVehicle) {
+        player.inVehicle.draw(ctx);
+        ctx.save(); ctx.translate(player.inVehicle.x, player.inVehicle.y - player.inVehicle.h * 0.4);
+        ctx.fillStyle = '#222'; ctx.beginPath(); ctx.ellipse(0, -6, 6, 6, 0, 0, Math.PI * 2); ctx.fill(); ctx.restore();
+      } else {
+        player.draw(ctx);
+      }
+      ctx.restore();
+      minimapCtx.clearRect(0, 0, minimapCanvas.width, minimapCanvas.height);
+      minimapCtx.fillStyle = '#3a5b34'; minimapCtx.fillRect(0, 0, 120, 80);
+      minimapCtx.fillStyle = '#666';
+      for (let x = 80; x < world.width; x += 220) { minimapCtx.fillRect(x * 120 / world.width, 0, 80 * 120 / world.width, 80); }
+      for (let y = 100; y < world.height; y += 240) { minimapCtx.fillRect(0, y * 80 / world.height, 120, 80 * 80 / world.height); }
+      minimapCtx.fillStyle = '#ffde59'; minimapCtx.fillRect(player.x * 120 / world.width - 2, player.y * 80 / world.height - 2, 4, 4);
+      for (const n of npcs) { minimapCtx.fillStyle = n.color; minimapCtx.fillRect(n.x * 120 / world.width - 1, n.y * 80 / world.height - 1, 2, 2); }
+    }
+
+    // --- Initialization ---
+    window.addEventListener('pointerdown', () => { if (audioCtx.state === 'suspended') { audioCtx.resume(); playBackgroundMusic(); } }, { once: true });
+    window.addEventListener('contextmenu', e => e.preventDefault());
+    document.getElementById('btnAction').addEventListener('click', tryEnterExit);
+    document.getElementById('btnShoot').addEventListener('click', () => { input.shoot = true; setTimeout(() => input.shoot = false, 120); });
+    camera.x = player.x; camera.y = player.y;
+    requestAnimationFrame(loop);
+  </script>
+</body>
+</html>
